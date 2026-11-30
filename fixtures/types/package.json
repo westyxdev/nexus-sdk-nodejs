@@ -1,0 +1,1 @@
+{"name":"types-fixture","private":true,"type":"module","dependencies":{"@westyx-nexus/sdk-nodejs":"file:../.."},"devDependencies":{"@types/node":"22.20.7"}}

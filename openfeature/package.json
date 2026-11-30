@@ -1,0 +1,78 @@
+{
+  "name": "@westyx-nexus/openfeature-provider-nodejs",
+  "version": "0.21.2",
+  "description": "OpenFeature Server SDK provider for @westyx-nexus/sdk-nodejs",
+  "keywords": [
+    "westyx",
+    "nexus",
+    "openfeature",
+    "feature-flags",
+    "nodejs"
+  ],
+  "author": "Westyx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/westyxdev/nexus-sdk-nodejs.git",
+    "directory": "openfeature"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsup",
+    "clean": "rm -rf dist",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:exports": "attw --pack . && publint --strict",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@openfeature/core": "^1.12.0"
+  },
+  "peerDependencies": {
+    "@openfeature/server-sdk": "^1.23.0",
+    "@westyx-nexus/sdk-nodejs": ">=0.21.2"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@eslint/js": "^10.0.1",
+    "@openfeature/server-sdk": "^1.23.0",
+    "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@westyx-nexus/sdk-nodejs": "file:..",
+    "eslint": "^10.15.0",
+    "publint": "^0.3.25",
+    "tsup": "^8.5.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "overrides": {
+    "esbuild": "^0.28.2"
+  }
+}

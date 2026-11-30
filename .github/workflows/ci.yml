@@ -1,0 +1,391 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-static:
+    name: Lint, Typecheck & Audit
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run core + subpackage lint, typecheck, peer-range, runtime-deps, and audit
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              echo "==> verify:no-runtime-deps"
+              DEPS=$(node -e "const p=require(\"./package.json\");console.log(Object.keys(p.dependencies||{}).length)")
+              if [ "$DEPS" != "0" ]; then
+                echo "ERROR: core package declares $DEPS runtime dependencies; must be 0."
+                exit 1
+              fi
+              echo "==> verify:peer-range"
+              npm run verify:peer-range
+              echo "==> npm audit"
+              npm audit --audit-level=moderate --package-lock-only
+              for d in openfeature wif-aws nestjs; do
+                (cd "$d" && npm audit --audit-level=moderate --package-lock-only)
+              done
+              echo "==> core lint & typecheck & build"
+              npm ci
+              npm run lint
+              npm run typecheck
+              npm run build
+              for d in openfeature wif-aws nestjs; do
+                echo "==> lint $d"
+                (cd "$d" && npm ci --legacy-peer-deps && npm run lint)
+              done
+            '
+
+  security-trivy:
+    name: Trivy
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Trivy filesystem scan
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-trivy-cache:/root/.cache \
+            docker.io/aquasec/trivy:0.76.2 \
+            fs --no-progress --include-dev-deps --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 /src
+
+  test-core:
+    name: Core Tests (Node ${{ matrix.node_version }})
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        node_version: ["22.23.5", "24.22.3", "26.13.1"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run core tests on Node ${{ matrix.node_version }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            "docker.io/library/node:${{ matrix.node_version }}-alpine" \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci
+              npm test
+            '
+
+  test-subpackages:
+    name: Subpackages (${{ matrix.package_dir }} / Node ${{ matrix.node_version }})
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        package_dir: ["openfeature", "wif-aws", "nestjs"]
+        node_version: ["22.23.5", "24.22.3", "26.13.1"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run ${{ matrix.package_dir }} tests on Node ${{ matrix.node_version }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            -e PACKAGE_DIR="${{ matrix.package_dir }}" \
+            "docker.io/library/node:${{ matrix.node_version }}-alpine" \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci --ignore-scripts
+              npm run build
+              cd "$PACKAGE_DIR"
+              npm ci --legacy-peer-deps
+              npm run typecheck
+              npm test
+            '
+
+  test-nestjs-versions:
+    name: NestJS (${{ matrix.nest_version }})
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        nest_version: ["11.2.12", "12.6.2"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run NestJS tests against ${{ matrix.nest_version }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            -e NEST_VERSION="${{ matrix.nest_version }}" \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci --ignore-scripts
+              npm run build
+              cd nestjs
+              npm ci --legacy-peer-deps
+              npm install --no-save --legacy-peer-deps "@nestjs/common@${NEST_VERSION}" "@nestjs/core@${NEST_VERSION}" "@nestjs/testing@${NEST_VERSION}"
+              npm run typecheck
+              npm test
+            '
+
+  verify-package-shape:
+    name: Exports, Dual Build, Secrets & Types Floor
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify exports, consumption fixtures, dual build, unprivileged secrets, and TS floors
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci
+              npm run build
+              echo "==> check:exports (core)"
+              npm run check:exports
+              echo "==> test:dual"
+              npm run test:dual
+              echo "==> fixtures/esm & fixtures/cjs"
+              (cd fixtures/esm && npm install --no-package-lock && node consume.mjs)
+              (cd fixtures/cjs && npm install --no-package-lock && node consume.cjs)
+              echo "==> subpackage check:exports"
+              for d in openfeature wif-aws nestjs; do
+                echo "--> $d"
+                (cd "$d" && npm ci --legacy-peer-deps && npm run build && npm run check:exports)
+              done
+              echo "==> types floor (5.0.4, 5.9.3, 6.0.3, 7.0.2)"
+              for ts in 5.0.4 5.9.3 6.0.3 7.0.2; do
+                echo "--> typescript@$ts"
+                TMP_TYPES=$(mktemp -d)
+                cp -a fixtures/types/. "$TMP_TYPES/"
+                sed -i "s|file:../..|file:/tmp/work|g" "$TMP_TYPES/package.json"
+                (cd "$TMP_TYPES" && npm install --no-package-lock && npm install --no-save --no-package-lock "typescript@${ts}" && npx tsc --noEmit)
+                rm -rf "$TMP_TYPES"
+              done
+              echo "==> verify:secrets:unprivileged"
+              UNPRIV=$(mktemp -d)
+              cp -a /tmp/work/. "$UNPRIV/"
+              chown -R node:node "$UNPRIV"
+              su node -c "cd '\''$UNPRIV'\'' && npx vitest run src/file-secrets.test.ts src/file-secrets-close.test.ts"
+              rm -rf "$UNPRIV"
+            '
+
+  coverage:
+    name: Coverage
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run coverage for core and all three subpackages
+        run: |
+          mkdir -p "$PWD/_coverage/coverage" "$PWD/_coverage/openfeature/coverage" "$PWD/_coverage/wif-aws/coverage" "$PWD/_coverage/nestjs/coverage"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/_coverage:/out" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci
+              npm run build
+              npm run test:coverage
+              cp -a coverage/. /out/coverage/
+              for d in openfeature wif-aws nestjs; do
+                (cd "$d" && npm ci --legacy-peer-deps && npm run test:coverage)
+                cp -a "$d/coverage/." "/out/$d/coverage/"
+              done
+              chown -R "${HOST_UID}:${HOST_GID}" /out
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-reports
+          path: _coverage/
+          retention-days: 7
+
+  sonarqube:
+    name: SonarQube
+    if: github.ref == 'refs/heads/main'
+    needs: [coverage]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-reports
+          path: .
+      - name: Run SonarQube scanner
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/usr/src" \
+            -e HOME=/tmp \
+            -e SONAR_USER_HOME=/tmp/.sonar \
+            -e SONAR_HOST_URL="$SONAR_HOST_URL" \
+            -e SONAR_TOKEN="$SONAR_TOKEN" \
+            docker.io/sonarsource/sonar-scanner-cli:12.1.0.3233_8.0.1 \
+            -Dsonar.working.directory=/tmp/sonar-work \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN"
+
+  publish-npm:
+    name: Publish All 4 Packages to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - lint-and-static
+      - security-trivy
+      - test-core
+      - test-subpackages
+      - test-nestjs-versions
+      - verify-package-shape
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify tag is reachable from origin/main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "ERROR: Tag $GITHUB_REF_NAME is not on origin/main. Refusing to publish."
+            exit 1
+          fi
+      - name: Build and publish core + companion packages to npmjs.com
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            -e VERSION="$VERSION" \
+            -e NPM_TOKEN="$NPM_TOKEN" \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              umask 077
+              NPMRC="$(mktemp)"
+              trap '\''rm -f "$NPMRC"'\'' EXIT
+              printf "//registry.npmjs.org/:_authToken=%s\n" "$NPM_TOKEN" > "$NPMRC"
+
+              npm ci
+              npm version "${VERSION}" --no-git-tag-version --allow-same-version
+              test "$(node -p "require(\"./package.json\").version")" = "${VERSION}"
+              npm run build
+              grep -q "\"${VERSION}\"" dist/index.js
+              grep -q "\"${VERSION}\"" dist/index.cjs
+
+              publish_dir() {
+                DIR="$1"
+                (
+                  cd "$DIR"
+                  if [ "$DIR" != "." ]; then
+                    npm ci --legacy-peer-deps
+                    npm version "${VERSION}" --no-git-tag-version --allow-same-version
+                    npm run build
+                  fi
+                  NAME=$(node -p "require(\"./package.json\").name")
+                  if npm view "${NAME}@${VERSION}" version --userconfig "$NPMRC" >/dev/null 2>&1; then
+                    echo "${NAME}@${VERSION} is already published"
+                  else
+                    echo "==> Publishing ${NAME}@${VERSION}"
+                    npm publish --access public --userconfig "$NPMRC"
+                  fi
+                )
+              }
+
+              publish_dir "."
+              publish_dir "openfeature"
+              publish_dir "wif-aws"
+              publish_dir "nestjs"
+            '
+
+  github-release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create GitHub Release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          NOTES=$(awk -v ver="$VER" '
+            $0 ~ "^## \\[?v?" ver "(\\]| |$)" { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md)
+          if [ -z "$NOTES" ]; then
+            NOTES="Release ${TAG}"
+          fi
+          gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+
+  notify-nexus-release:
+    name: Notify Nexus Catalog
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-npm]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - name: Report release to Nexus dev and prod catalogs
+        env:
+          NEXUS_DEV_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_DEV_SDK_RELEASE_TOKEN }}
+          NEXUS_PROD_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_PROD_SDK_RELEASE_TOKEN }}
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME#v}"
+          RELEASE_URL="https://www.npmjs.com/package/@westyx-nexus/sdk-nodejs/v/${VERSION}"
+          PAYLOAD=$(printf '{"version":"%s","release_url":"%s"}' "$VERSION" "$RELEASE_URL")
+          notify() {
+            ENV_NAME="$1"
+            BASE_URL="$2"
+            TOKEN="$3"
+            if [ -z "$TOKEN" ]; then
+              echo "Skipping ${ENV_NAME}: token not configured"
+              return 0
+            fi
+            echo "Reporting nodejs ${VERSION} to ${ENV_NAME} (${BASE_URL})..."
+            curl -fsS --max-time 15 -X POST "${BASE_URL}/v1/internal/sdk-versions/nodejs" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD"
+            echo ""
+          }
+          notify "dev"  "https://api.westyx.cloud" "${NEXUS_DEV_SDK_RELEASE_TOKEN:-}" || true
+          notify "prod" "https://api.westyx.dev"   "${NEXUS_PROD_SDK_RELEASE_TOKEN:-}" || true

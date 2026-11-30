@@ -1,0 +1,84 @@
+{
+  "name": "@westyx-nexus/wif-aws-nodejs",
+  "version": "0.21.2",
+  "description": "AWS IAM (SigV4 STS GetCallerIdentity) Workload Identity Federation provider for @westyx-nexus/sdk-nodejs.",
+  "keywords": [
+    "westyx",
+    "nexus",
+    "sdk",
+    "nodejs",
+    "aws",
+    "sigv4",
+    "workload-identity"
+  ],
+  "author": "Westyx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/westyxdev/nexus-sdk-nodejs.git",
+    "directory": "wif-aws"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsup",
+    "clean": "rm -rf dist",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:exports": "attw --pack . && publint --strict",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@aws-crypto/sha256-js": "^5.2.0",
+    "@aws-sdk/credential-provider-node": "^3.972.73",
+    "@smithy/config-resolver": "^4.6.15",
+    "@smithy/node-config-provider": "^4.5.15",
+    "@smithy/protocol-http": "^5.5.15",
+    "@smithy/signature-v4": "^5.6.11",
+    "@smithy/types": "^4.16.1"
+  },
+  "peerDependencies": {
+    "@westyx-nexus/sdk-nodejs": ">=0.21.2"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@westyx-nexus/sdk-nodejs": "file:..",
+    "eslint": "^10.15.0",
+    "publint": "^0.3.25",
+    "tsup": "^8.5.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "overrides": {
+    "esbuild": "^0.28.2"
+  }
+}

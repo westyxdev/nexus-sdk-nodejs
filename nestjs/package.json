@@ -1,0 +1,84 @@
+{
+  "name": "@westyx-nexus/sdk-nestjs",
+  "version": "0.21.2",
+  "description": "NestJS module for @westyx-nexus/sdk-nodejs - registers NexusClient as an injectable singleton.",
+  "keywords": [
+    "westyx",
+    "nexus",
+    "sdk",
+    "nestjs",
+    "feature-flags",
+    "config",
+    "secrets"
+  ],
+  "author": "Westyx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/westyxdev/nexus-sdk-nodejs.git",
+    "directory": "nestjs"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsup",
+    "clean": "rm -rf dist",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:exports": "attw --pack . && publint --strict",
+    "test:coverage": "vitest run --coverage",
+    "lint": "eslint ."
+  },
+  "peerDependencies": {
+    "@nestjs/common": ">=11.0.0",
+    "@nestjs/core": ">=11.0.0",
+    "@westyx-nexus/sdk-nodejs": ">=0.21.2",
+    "reflect-metadata": ">=0.1.13",
+    "rxjs": ">=7.0.0"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
+    "@eslint/js": "^10.0.1",
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/testing": "^11.2.12",
+    "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "^5.1.2",
+    "@westyx-nexus/sdk-nodejs": "file:..",
+    "eslint": "^10.15.0",
+    "publint": "^0.3.25",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "tsup": "^8.5.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "overrides": {
+    "esbuild": "^0.28.2"
+  },
+  "sideEffects": false
+}

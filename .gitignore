@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.npmrc
+*.js.map
+*.d.ts.map
+coverage/
+.work
+
+# Two lockfiles cannot both be authoritative; CI installs with npm.
+bun.lock
+
+# Fixture lockfiles only pin a file: link back to the repo.
+fixtures/*/package-lock.json
