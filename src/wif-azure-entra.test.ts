@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -59,6 +59,69 @@ afterEach(() => {
     else process.env[key] = savedEnv[key];
   }
 });
+
+function derLen(len: number): Buffer {
+  if (len < 0x80) return Buffer.from([len]);
+  const bytes: number[] = [];
+  for (let n = len; n > 0; n >>= 8) bytes.unshift(n & 0xff);
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function derTlv(tag: number, ...parts: readonly Buffer[]): Buffer {
+  const body = Buffer.concat(parts);
+  return Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+}
+
+function derUtcTime(date: Date): Buffer {
+  const p = (n: number): string => String(n).padStart(2, '0');
+  const s =
+    p(date.getUTCFullYear() % 100) +
+    p(date.getUTCMonth() + 1) +
+    p(date.getUTCDate()) +
+    p(date.getUTCHours()) +
+    p(date.getUTCMinutes()) +
+    p(date.getUTCSeconds()) +
+    'Z';
+  return derTlv(0x17, Buffer.from(s, 'ascii'));
+}
+
+/** Generates a self-signed loopback cert in pure Node.js (no openssl binary needed on Alpine). */
+function generateLoopbackCert(): { key: string; cert: string } {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spki = publicKey.export({ type: 'spki', format: 'der' });
+  // OID 1.2.840.10045.4.3.2 (ecdsa-with-SHA256)
+  const sigAlg = derTlv(0x30, Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+  // CN=127.0.0.1
+  const name = derTlv(
+    0x30,
+    derTlv(0x31, derTlv(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), derTlv(0x0c, Buffer.from('127.0.0.1')))),
+  );
+  const now = Date.now();
+  const validity = derTlv(0x30, derUtcTime(new Date(now - 60_000)), derUtcTime(new Date(now + 86_400_000)));
+  // SAN extension (OID 2.5.29.17): IPAddress 127.0.0.1
+  const sanValue = derTlv(0x30, derTlv(0x87, Buffer.from([127, 0, 0, 1])));
+  const sanExt = derTlv(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), derTlv(0x04, sanValue));
+  const extensions = derTlv(0xa3, derTlv(0x30, sanExt));
+
+  const tbs = derTlv(
+    0x30,
+    derTlv(0xa0, derTlv(0x02, Buffer.from([2]))), // v3
+    derTlv(0x02, Buffer.from([1])), // serialNumber
+    sigAlg,
+    name,
+    validity,
+    name,
+    spki,
+    extensions,
+  );
+  const sig = crypto.sign('sha256', tbs, privateKey);
+  const certDer = derTlv(0x30, tbs, sigAlg, derTlv(0x03, Buffer.from([0]), sig));
+  const b64 = certDer.toString('base64').replace(/.{1,64}/g, '$&\n');
+  return {
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    cert: `-----BEGIN CERTIFICATE-----\n${b64}-----END CERTIFICATE-----\n`,
+  };
+}
 
 function writeTokenFile(content: string): string {
   const file = path.join(tmpDir, 'federated-token');
@@ -135,32 +198,7 @@ describe('Azure AKS Entra ID token exchange', () => {
   });
 
   it('passes production validation (allowLoopbackHttp=false) against an HTTPS server', async () => {
-    const keyPath = path.join(tmpDir, 'key.pem');
-    const certPath = path.join(tmpDir, 'cert.pem');
-    execFileSync(
-      'openssl',
-      [
-        'req',
-        '-x509',
-        '-newkey',
-        'rsa:2048',
-        '-nodes',
-        '-keyout',
-        keyPath,
-        '-out',
-        certPath,
-        '-days',
-        '1',
-        '-subj',
-        '/CN=127.0.0.1',
-        '-addext',
-        'subjectAltName=IP:127.0.0.1',
-      ],
-      { stdio: 'ignore' },
-    );
-
-    const key = fs.readFileSync(keyPath);
-    const cert = fs.readFileSync(certPath);
+    const { key, cert } = generateLoopbackCert();
     const tlsServer = https.createServer({ key, cert }, (_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ access_token: 'entra-tls-access-token' }));
