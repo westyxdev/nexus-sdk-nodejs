@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/sdk-nodejs",
-  "version": "0.21.2",
+  "version": "0.22.0",
   "description": "Official Node.js SDK for the Westyx Nexus secrets, configs, and feature flags platform.",
   "keywords": [
     "westyx",

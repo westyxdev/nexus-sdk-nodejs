@@ -94,7 +94,7 @@ export function isLoopbackHost(hostname: string): boolean {
 }
 
 /** The endpoint as an error may show it: userinfo, query and fragment replaced by placeholders. */
-function redactedEndpoint(url: URL): string {
+export function redactedEndpoint(url: URL): string {
   const credentials = url.username !== '' || url.password !== '' ? '<credentials>@' : '';
   const query = url.search === '' ? '' : '?<redacted>';
   const fragment = url.hash === '' ? '' : '#<redacted>';
@@ -247,7 +247,7 @@ function validateCredential(config: NexusConfig): void {
 }
 
 /** Drops every trailing slash - a loop, because an anchored regex backtracks on a long run of them. */
-function trimTrailingSlashes(value: string): string {
+export function trimTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value.codePointAt(end - 1) === 0x2f) end--;
   return value.slice(0, end);

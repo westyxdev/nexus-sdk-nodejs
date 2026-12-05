@@ -13,6 +13,18 @@ import {
 import type { NexusLogger } from './logger';
 import type { IssuedSession } from './session';
 import { MetadataTimeoutError, metadataHttpRequest, type MetadataResponse } from './metadata';
+import {
+  AZURE_AUDIENCE_PREFIX,
+  AZURE_AUTHORITY_HOST_ENV,
+  AZURE_CLIENT_ID_ENV,
+  AZURE_TENANT_ID_ENV,
+  azureEntraTokenSource,
+  isValidAzureAPIAudience,
+  validateAzureAuthorityHost,
+  validateAzureClientId,
+  validateAzureTenantId,
+  type AzureEntraOptions,
+} from './wif-azure-entra';
 
 export { metadataHttpRequest, type MetadataResponse } from './metadata';
 
@@ -44,11 +56,14 @@ export interface WIFConfig {
    *   resolvable AWS credentials alone - e.g. a developer laptop with
    *   `~/.aws/credentials` - are too weak a signal).
    * - `'gcp'` - fetch an instance identity token from the GCE metadata server.
-   * - `'azure'` - prefer the AKS Workload Identity projected token file
-   *   (`$AZURE_FEDERATED_TOKEN_FILE`) when set; otherwise fetch a
-   *   managed-identity token from the Azure IMDS endpoint. The IMDS path
-   *   requires an explicit `audience` (your Azure AD app registration's
-   *   Application ID URI, e.g. `"api://<client-id>"`).
+   * - `'azure'` - when `$AZURE_FEDERATED_TOKEN_FILE` is set (AKS Workload
+   *   Identity), exchanges the projected token at Entra ID's v2.0 token
+   *   endpoint for an Entra ID access token when `audience` starts with
+   *   `"api://"` (using `$AZURE_CLIENT_ID`, `$AZURE_TENANT_ID` and
+   *   `$AZURE_AUTHORITY_HOST`), or sends the projected token directly when
+   *   `audience` is not an `api://` URI. Otherwise fetches a managed-identity
+   *   token from the Azure IMDS endpoint, which requires an explicit
+   *   `"api://<client-id>"` `audience`.
    * - `'developer'` - a session already issued by `westyx dev setup` and stored
    *   in `dev-credentials.json` (or supplied through `$WESTYX_DEV_TOKEN`). Used
    *   as the Bearer directly - there is no token exchange on this path. Probed
@@ -163,7 +178,6 @@ export const WIFProviderDeveloper = WIF_PROVIDERS.developer;
 export const WIFProviderAuto = WIF_PROVIDERS.auto;
 
 export const DEFAULT_AUDIENCE = 'westyx-nexus';
-const AZURE_AUDIENCE_PREFIX = 'api://';
 const K8S_TOKEN_PATH          = '/var/run/secrets/kubernetes.io/serviceaccount/token';
 const AWS_TOKEN_ENV           = 'AWS_WEB_IDENTITY_TOKEN_FILE';
 const AZURE_FEDERATED_TOKEN_ENV = 'AZURE_FEDERATED_TOKEN_FILE';
@@ -381,7 +395,10 @@ export async function resolveWIFCredential(
     case WIF_PROVIDERS.gcp:
       return [exchangeCredential(oidcPayload(gcpTokenSource(audience))), WIF_PROVIDERS.gcp];
     case WIF_PROVIDERS.azure:
-      return [exchangeCredential(azureExchangeSource(cfg)), WIF_PROVIDERS.azure];
+      return [
+        exchangeCredential(azureExchangeSource(cfg, opts.probes?.azureEntra)),
+        WIF_PROVIDERS.azure,
+      ];
     case WIF_PROVIDERS.developer:
       // Explicitly selected: no probe. `NexusClient.create` refreshes the session
       // before the first sync, so a missing or stale credential still surfaces
@@ -407,6 +424,8 @@ export interface WIFProbeOptions {
   azureProbeUrl?: string;
   /** `null` models a machine with no resolvable user config directory. */
   devCredentialsPath?: string | null;
+  /** Internal options for testing the AKS Entra ID token exchange path. */
+  azureEntra?: AzureEntraOptions;
 }
 
 function resolveDevPath(opts: WIFResolveOptions): string | null {
@@ -451,7 +470,7 @@ export async function autoDetectCredential(
   }
   const azurePath = process.env[AZURE_FEDERATED_TOKEN_ENV];
   if (azurePath && await fileExists(azurePath)) {
-    return [exchangeCredential(oidcPayload(azureFederatedTokenSource())), WIF_PROVIDERS.azure];
+    return [exchangeCredential(azureExchangeSource(cfg, probes.azureEntra)), WIF_PROVIDERS.azure];
   }
   if (await probeMetadata(probes.gcpProbeUrl ?? GCP_PROBE_URL, { 'Metadata-Flavor': 'Google' }, 'GCP', opts.logger)) {
     return [exchangeCredential(oidcPayload(gcpTokenSource(audience))), WIF_PROVIDERS.gcp];
@@ -494,24 +513,56 @@ export async function autoDetectCredential(
 }
 
 /**
- * Picks the Azure credential path: the AKS Workload Identity projected token
- * file when `$AZURE_FEDERATED_TOKEN_FILE` is set, otherwise the IMDS
- * managed-identity endpoint. The IMDS path refuses to run with the generic
- * default audience - Azure AD rejects a bare "westyx-nexus" resource, so
- * failing fast with guidance beats a confusing 400 from IMDS.
+ * Picks the Azure credential path:
+ * - AKS Workload Identity (`$AZURE_FEDERATED_TOKEN_FILE`) with an Entra ID
+ *   `api://<client-id>` audience: exchange the projected federated JWT at
+ *   Entra ID's v2.0 token endpoint for an Entra ID access token.
+ * - AKS Workload Identity without an `api://` audience: send the projected
+ *   federated JWT directly (backward-compatible path for a Nexus kubernetes
+ *   trust policy).
+ * - Otherwise: fetch a managed-identity token from Azure IMDS (requires an
+ *   explicit `api://<client-id>` audience).
  */
-export function azureExchangeSource(cfg: WIFConfig): ExchangePayloadFunc {
+export function azureExchangeSource(
+  cfg: WIFConfig,
+  opts?: AzureEntraOptions,
+): ExchangePayloadFunc {
   if (process.env[AZURE_FEDERATED_TOKEN_ENV]) {
+    const rawAudience = cfg.audience ?? '';
+    if (rawAudience.trim().startsWith(AZURE_AUDIENCE_PREFIX)) {
+      if (!isValidAzureAPIAudience(rawAudience)) {
+        throw new NexusWIFNotConfiguredError(
+          "nexus: the AKS Entra ID path requires wif.audience set to your app registration's " +
+            `Application ID URI, in the form api://<client-id> (got ${JSON.stringify(rawAudience.slice(0, 64))})`,
+        );
+      }
+      const clientId = validateAzureClientId(process.env[AZURE_CLIENT_ID_ENV]);
+      const tenantId = validateAzureTenantId(process.env[AZURE_TENANT_ID_ENV]);
+      const authorityHost = validateAzureAuthorityHost(
+        process.env[AZURE_AUTHORITY_HOST_ENV],
+        opts?.allowLoopbackHttp ?? false,
+      );
+      return oidcPayload(
+        azureEntraTokenSource(
+          authorityHost,
+          tenantId,
+          clientId,
+          rawAudience,
+          azureFederatedTokenSource(),
+          opts,
+        ),
+      );
+    }
     return oidcPayload(azureFederatedTokenSource());
   }
   const audience = cfg.audience ?? '';
   // Not trimmed: a stray space is a configuration mistake to report, not to repair.
   // Anything but api://<client-id> - https://management.azure.com above all - makes
   // IMDS mint a token for another resource, which the SDK would then hand to Nexus.
-  if (!audience.startsWith(AZURE_AUDIENCE_PREFIX) || audience.length === AZURE_AUDIENCE_PREFIX.length || /\s/.test(audience)) {
+  if (!isValidAzureAPIAudience(audience)) {
     throw new NexusWIFNotConfiguredError(
       "nexus: the Azure IMDS path requires wif.audience set to your app registration's " +
-      `Application ID URI, in the form api://<client-id> (got ${JSON.stringify(audience.slice(0, 64))})`,
+        `Application ID URI, in the form api://<client-id> (got ${JSON.stringify(audience.slice(0, 64))})`,
     );
   }
   return oidcPayload(azureTokenSource(audience));
