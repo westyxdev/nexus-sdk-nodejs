@@ -18,7 +18,7 @@ milliseconds of a change.
 | `@westyx-nexus/wif-aws-nodejs` | the `aws_iam` Workload Identity provider |
 
 The four release together and share one version number. Node.js 22 or newer; every release is
-tested on Node 22, 24 and 26. Latest release: **v0.21.2** - see the
+tested on Node 22, 24 and 26. Latest release: **v0.22.0** - see the
 [version history](https://docs.westyx.dev/sdks/nodejs/version-history).
 
 ## Install

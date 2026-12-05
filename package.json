@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/sdk-nodejs",
-  "version": "0.21.2",
+  "version": "0.22.0",
   "description": "Official Node.js SDK for the Westyx Nexus secrets, configs, and feature flags platform.",
   "keywords": [
     "westyx",
@@ -68,7 +68,8 @@
     "access": "public"
   },
   "overrides": {
+    "cross-spawn": "^7.1.2",
     "esbuild": "^0.28.2",
-    "minimatch": "^11.0.8"
+    "minimatch": "^11.0.10"
   }
 }

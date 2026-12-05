@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/sdk-nestjs",
-  "version": "0.21.2",
+  "version": "0.22.0",
   "description": "NestJS module for @westyx-nexus/sdk-nodejs - registers NexusClient as an injectable singleton.",
   "keywords": [
     "westyx",
@@ -52,7 +52,7 @@
   "peerDependencies": {
     "@nestjs/common": ">=11.0.0",
     "@nestjs/core": ">=11.0.0",
-    "@westyx-nexus/sdk-nodejs": ">=0.21.2",
+    "@westyx-nexus/sdk-nodejs": ">=0.22.0",
     "reflect-metadata": ">=0.1.13",
     "rxjs": ">=7.0.0"
   },
@@ -78,6 +78,7 @@
     "access": "public"
   },
   "overrides": {
+    "cross-spawn": "^7.1.2",
     "esbuild": "^0.28.2"
   },
   "sideEffects": false

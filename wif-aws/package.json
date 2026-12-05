@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/wif-aws-nodejs",
-  "version": "0.21.2",
+  "version": "0.22.0",
   "description": "AWS IAM (SigV4 STS GetCallerIdentity) Workload Identity Federation provider for @westyx-nexus/sdk-nodejs.",
   "keywords": [
     "westyx",
@@ -60,7 +60,7 @@
     "@smithy/types": "^4.16.1"
   },
   "peerDependencies": {
-    "@westyx-nexus/sdk-nodejs": ">=0.21.2"
+    "@westyx-nexus/sdk-nodejs": ">=0.22.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
@@ -79,6 +79,7 @@
     "access": "public"
   },
   "overrides": {
+    "cross-spawn": "^7.1.2",
     "esbuild": "^0.28.2"
   }
 }

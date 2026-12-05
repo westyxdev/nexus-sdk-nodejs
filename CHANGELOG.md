@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.22.0 - 2026-12-05
+
+All four packages: `@westyx-nexus/sdk-nodejs`, `@westyx-nexus/openfeature-provider-nodejs`,
+`@westyx-nexus/sdk-nestjs` and `@westyx-nexus/wif-aws-nodejs`. The three companion packages require
+the SDK `>=0.22.0`.
+
+### Added
+
+- **Azure AKS Workload Identity Entra ID `client_assertion` exchange:** when
+  `AZURE_FEDERATED_TOKEN_FILE` is set and `wif.audience` starts with `api://`, `provider: 'azure'`
+  (and `provider: 'auto'`) now exchanges the projected federated JWT at Entra ID's v2.0 token
+  endpoint (`POST ${AZURE_AUTHORITY_HOST}/${AZURE_TENANT_ID}/oauth2/v2.0/token`) for an Entra ID
+  access token scoped to `<audience>/.default`. Validates `audience`, `AZURE_CLIENT_ID`,
+  `AZURE_TENANT_ID`, and `AZURE_AUTHORITY_HOST` (HTTPS-only, no credentials/query/fragment/path),
+  refuses redirects, caps response bodies at 64 KiB, enforces a 10 s timeout, and redacts response
+  bodies and `client_assertion` from errors.
+
+### Changed
+
+- AKS workloads with `AZURE_FEDERATED_TOKEN_FILE` set and `wif.audience` starting with `api://`
+  now perform the Entra ID `client_assertion` exchange (requiring `AZURE_CLIENT_ID`,
+  `AZURE_TENANT_ID`, and `AZURE_AUTHORITY_HOST`, which the AKS Workload Identity webhook injects;
+  ensure the target app registration has `requestedAccessTokenVersion: 2` when matching an Entra
+  v2 issuer). Non-`api://` audiences preserve the backward-compatible direct
+  `$AZURE_FEDERATED_TOKEN_FILE` exchange.
+
 ## v0.21.2 - 2026-11-30
 
 ### Changed
