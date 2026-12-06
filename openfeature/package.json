@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/openfeature-provider-nodejs",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "description": "OpenFeature Server SDK provider for @westyx-nexus/sdk-nodejs",
   "keywords": [
     "westyx",
@@ -53,7 +53,7 @@
   },
   "peerDependencies": {
     "@openfeature/server-sdk": "^1.23.0",
-    "@westyx-nexus/sdk-nodejs": ">=0.22.0"
+    "@westyx-nexus/sdk-nodejs": ">=0.22.1"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
