@@ -503,9 +503,14 @@ describe('Azure AKS Entra ID token exchange', () => {
     await expect(badSrc()).rejects.toThrow(NexusWIFNotConfiguredError);
   });
 
-  it('routes auto-detect through the AKS Entra ID exchange when audience starts with api://', async () => {
+  it('routes auto-detect through the AKS Entra ID exchange when audience starts with api:// even when k8s token exists', async () => {
+    const k8sTokenFile = path.join(tmpDir, 'k8s-sa-token');
+    fs.writeFileSync(k8sTokenFile, 'k8s-sa-jwt', 'utf8');
     const tokenFile = writeTokenFile('aks-auto-jwt');
-    const srv = await startMockServer((_req, res) => {
+    let seenAssertion: string | undefined;
+    const srv = await startMockServer((_req, res, { body }) => {
+      const params = new URLSearchParams(body);
+      seenAssertion = params.get('client_assertion') ?? undefined;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ access_token: 'entra-auto-access-token' }));
     });
@@ -522,7 +527,7 @@ describe('Azure AKS Entra ID token exchange', () => {
           serverId: 'svc.example.dev',
           logger: NOOP_LOGGER,
           probes: {
-            k8sTokenPath: path.join(tmpDir, 'nonexistent'),
+            k8sTokenPath: k8sTokenFile,
             devCredentialsPath: null,
             azureEntra: { allowLoopbackHttp: true },
           },
@@ -536,6 +541,7 @@ describe('Azure AKS Entra ID token exchange', () => {
           token: 'entra-auto-access-token',
         });
       }
+      expect(seenAssertion).toBe('aks-auto-jwt');
     } finally {
       await srv.close();
     }

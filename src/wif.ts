@@ -437,10 +437,10 @@ function resolveDevPath(opts: WIFResolveOptions): string | null {
  * Probes the environment and picks the first provider whose credential
  * material is actually present:
  *
- *  1. Kubernetes projected service-account token file
- *  2. AWS IRSA web-identity token file (`$AWS_WEB_IDENTITY_TOKEN_FILE` - the
+ *  1. AWS IRSA web-identity token file (`$AWS_WEB_IDENTITY_TOKEN_FILE` - the
  *     file must exist, a stale env var alone does not select AWS)
- *  3. Azure Workload Identity projected token file (`$AZURE_FEDERATED_TOKEN_FILE`)
+ *  2. Azure Workload Identity projected token file (`$AZURE_FEDERATED_TOKEN_FILE`)
+ *  3. Kubernetes projected service-account token file
  *  4. GCE metadata server (live probe, ~1 s timeout)
  *  5. Azure IMDS (live probe, ~1 s timeout; requires an explicit
  *     `api://<client-id>` audience)
@@ -457,13 +457,6 @@ export async function autoDetectCredential(
   opts: WIFResolveOptions,
 ): Promise<[WIFCredential, WIFProviderReported]> {
   const probes = opts.probes ?? {};
-  const k8sPath = probes.k8sTokenPath ?? K8S_TOKEN_PATH;
-  if (await fileExists(k8sPath)) {
-    return [
-      exchangeCredential(oidcPayload(kubernetesTokenSource(k8sPath))),
-      WIF_PROVIDERS.kubernetes,
-    ];
-  }
   const awsPath = process.env[AWS_TOKEN_ENV];
   if (awsPath && await fileExists(awsPath)) {
     return [exchangeCredential(oidcPayload(awsTokenSource())), WIF_PROVIDERS.aws];
@@ -471,6 +464,13 @@ export async function autoDetectCredential(
   const azurePath = process.env[AZURE_FEDERATED_TOKEN_ENV];
   if (azurePath && await fileExists(azurePath)) {
     return [exchangeCredential(azureExchangeSource(cfg, probes.azureEntra)), WIF_PROVIDERS.azure];
+  }
+  const k8sPath = probes.k8sTokenPath ?? K8S_TOKEN_PATH;
+  if (await fileExists(k8sPath)) {
+    return [
+      exchangeCredential(oidcPayload(kubernetesTokenSource(k8sPath))),
+      WIF_PROVIDERS.kubernetes,
+    ];
   }
   if (await probeMetadata(probes.gcpProbeUrl ?? GCP_PROBE_URL, { 'Metadata-Flavor': 'Google' }, 'GCP', opts.logger)) {
     return [exchangeCredential(oidcPayload(gcpTokenSource(audience))), WIF_PROVIDERS.gcp];
@@ -505,8 +505,8 @@ export async function autoDetectCredential(
   }
   throw new NexusWIFNotConfiguredError(
     'nexus: WIF auto-detect found no matching provider ' +
-    '(checked: kubernetes service-account file, AWS_WEB_IDENTITY_TOKEN_FILE file, ' +
-    'AZURE_FEDERATED_TOKEN_FILE file, GCP metadata probe, Azure IMDS probe, ' +
+    '(checked: AWS_WEB_IDENTITY_TOKEN_FILE file, AZURE_FEDERATED_TOKEN_FILE file, ' +
+    'kubernetes service-account file, GCP metadata probe, Azure IMDS probe, ' +
     'developer credentials). ' +
     'Supply an explicit tokenSource or set provider.',
   );

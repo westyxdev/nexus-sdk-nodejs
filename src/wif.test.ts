@@ -61,6 +61,9 @@ const savedEnv: Record<string, string | undefined> = {};
 const ENV_KEYS = [
   AWS_TOKEN_ENV,
   AZURE_TOKEN_ENV,
+  'AZURE_CLIENT_ID',
+  'AZURE_TENANT_ID',
+  'AZURE_AUTHORITY_HOST',
   DEV_TOKEN_ENV,
   'AWS_ACCESS_KEY_ID',
   'AWS_SECRET_ACCESS_KEY',
@@ -311,15 +314,60 @@ describe('autoDetectCredential', () => {
   const cfg: WIFConfig = { enabled: true };
   const deadProbes = { gcpProbeUrl: DEAD_URL, azureProbeUrl: DEAD_URL };
 
-  it('prefers the kubernetes token file over everything else', async () => {
+  it('prefers AWS IRSA over the kubernetes token file', async () => {
     const k8sTokenPath = writeTempToken('k8s', 'k8s-token');
     process.env[AWS_TOKEN_ENV] = writeTempToken('irsa', 'aws-token');
-    const [, provider] = await autoDetectCredential(
+    process.env[AZURE_TOKEN_ENV] = writeTempToken('federated', 'azure-token');
+    const [cred, provider] = await autoDetectCredential(
+      cfg,
+      'westyx-nexus',
+      opts({ probes: { k8sTokenPath, ...deadProbes } }),
+    );
+    expect(provider).toBe('aws');
+    if (cred.kind !== 'exchange') throw new Error('expected exchange credential');
+    await expect(cred.payload(CTX)).resolves.toEqual({ kind: 'oidc', token: 'aws-token' });
+  });
+
+  it('prefers the Azure federated token file over the kubernetes token file', async () => {
+    const k8sTokenPath = writeTempToken('k8s', 'k8s-token');
+    process.env[AZURE_TOKEN_ENV] = writeTempToken('federated', 'azure-token');
+    const [cred, provider] = await autoDetectCredential(
+      cfg,
+      'westyx-nexus',
+      opts({ probes: { k8sTokenPath, ...deadProbes } }),
+    );
+    expect(provider).toBe('azure');
+    if (cred.kind !== 'exchange') throw new Error('expected exchange credential');
+    await expect(cred.payload(CTX)).resolves.toEqual({ kind: 'oidc', token: 'azure-token' });
+  });
+
+  it('prefers Azure federated file with api:// audience over kubernetes and routes to Entra', async () => {
+    const k8sTokenPath = writeTempToken('k8s', 'k8s-token');
+    process.env[AZURE_TOKEN_ENV] = writeTempToken('federated', 'azure-aks-jwt');
+    delete process.env.AZURE_CLIENT_ID;
+    process.env.AZURE_TENANT_ID = 'tenant-1';
+    process.env.AZURE_AUTHORITY_HOST = 'https://login.microsoftonline.com';
+    await expect(
+      autoDetectCredential(
+        { enabled: true, audience: 'api://app-1' },
+        'api://app-1',
+        opts({ probes: { k8sTokenPath, ...deadProbes } }),
+      ),
+    ).rejects.toThrow(/AZURE_CLIENT_ID/);
+  });
+
+  it('falls back to kubernetes when AWS and Azure env vars are missing or stale', async () => {
+    const k8sTokenPath = writeTempToken('k8s', 'k8s-token');
+    process.env[AWS_TOKEN_ENV] = path.join(tmpDir, 'stale-missing-aws');
+    process.env[AZURE_TOKEN_ENV] = path.join(tmpDir, 'stale-missing-azure');
+    const [cred, provider] = await autoDetectCredential(
       cfg,
       'westyx-nexus',
       opts({ probes: { k8sTokenPath, ...deadProbes } }),
     );
     expect(provider).toBe('kubernetes');
+    if (cred.kind !== 'exchange') throw new Error('expected exchange credential');
+    await expect(cred.payload(CTX)).resolves.toEqual({ kind: 'oidc', token: 'k8s-token' });
   });
 
   it('selects AWS IRSA when the env var is set AND the file exists', async () => {
