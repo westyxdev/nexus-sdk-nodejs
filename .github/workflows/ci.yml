@@ -267,7 +267,10 @@ jobs:
       - test-subpackages
       - test-nestjs-versions
       - verify-package-shape
-    runs-on: [self-hosted, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -279,25 +282,18 @@ jobs:
             echo "ERROR: Tag $GITHUB_REF_NAME is not on origin/main. Refusing to publish."
             exit 1
           fi
-      - name: Build and publish core + companion packages to npmjs.com
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Build and pack core + companion packages
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/tarballs"
           docker run --rm \
             -v "$PWD:/src:ro" \
-            -v nexus-npm-cache:/root/.npm \
-            -e npm_config_cache=/root/.npm \
+            -v "$RUNNER_TEMP/tarballs:/tarballs" \
             -e VERSION="$VERSION" \
-            -e NPM_TOKEN="$NPM_TOKEN" \
             docker.io/library/node:26.13.1-alpine \
             sh -ec '
               cp -a /src /tmp/work
               cd /tmp/work
-              umask 077
-              NPMRC="$(mktemp)"
-              trap '\''rm -f "$NPMRC"'\'' EXIT
-              printf "//registry.npmjs.org/:_authToken=%s\n" "$NPM_TOKEN" > "$NPMRC"
 
               npm ci
               npm version "${VERSION}" --no-git-tag-version --allow-same-version
@@ -306,7 +302,8 @@ jobs:
               grep -q "\"${VERSION}\"" dist/index.js
               grep -q "\"${VERSION}\"" dist/index.cjs
 
-              publish_dir() {
+              : > /tarballs/manifest.tsv
+              pack_dir() {
                 DIR="$1"
                 (
                   cd "$DIR"
@@ -316,19 +313,49 @@ jobs:
                     npm run build
                   fi
                   NAME=$(node -p "require(\"./package.json\").name")
-                  if npm view "${NAME}@${VERSION}" version --userconfig "$NPMRC" >/dev/null 2>&1; then
-                    echo "${NAME}@${VERSION} is already published"
-                  else
-                    echo "==> Publishing ${NAME}@${VERSION}"
-                    npm publish --access public --userconfig "$NPMRC"
-                  fi
+                  TGZ="$(npm pack --silent --pack-destination /tarballs | tail -n 1)"
+                  test -f "/tarballs/${TGZ}"
+                  printf "%s\t%s\t%s\n" "${NAME}" "${VERSION}" "${TGZ}" >> /tarballs/manifest.tsv
                 )
               }
 
-              publish_dir "."
-              publish_dir "openfeature"
-              publish_dir "wif-aws"
-              publish_dir "nestjs"
+              pack_dir "."
+              pack_dir "openfeature"
+              pack_dir "wif-aws"
+              pack_dir "nestjs"
+            '
+      - name: Publish core + companion packages to npmjs.com via OIDC
+        run: |
+          docker run --rm \
+            -v "$RUNNER_TEMP/tarballs:/tarballs:ro" \
+            -e CI \
+            -e GITHUB_ACTIONS \
+            -e ACTIONS_ID_TOKEN_REQUEST_URL \
+            -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -e GITHUB_REPOSITORY \
+            -e GITHUB_REPOSITORY_ID \
+            -e GITHUB_REPOSITORY_OWNER \
+            -e GITHUB_REPOSITORY_OWNER_ID \
+            -e GITHUB_WORKFLOW_REF \
+            -e GITHUB_WORKFLOW_SHA \
+            -e GITHUB_SHA \
+            -e GITHUB_REF \
+            -e GITHUB_REF_NAME \
+            -e GITHUB_SERVER_URL \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
+            -e GITHUB_EVENT_NAME \
+            -e RUNNER_ENVIRONMENT \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              while IFS="$(printf "\t")" read -r NAME VER TGZ; do
+                if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
+                  echo "${NAME}@${VER} is already published"
+                else
+                  echo "==> Publishing ${NAME}@${VER}"
+                  npm publish "/tarballs/${TGZ}" --provenance --access public
+                fi
+              done < /tarballs/manifest.tsv
             '
 
   github-release:
