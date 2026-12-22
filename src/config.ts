@@ -1,3 +1,6 @@
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as tls from 'node:tls';
 import { NexusConfigError, redactKey } from './errors';
 import { envProxyEnabled } from './http';
 import type { NexusLogger } from './logger';
@@ -50,6 +53,30 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** Ceiling on a response body. `/v1/sync` is the largest response the SDK reads. */
 export const MAX_RESPONSE_BYTES = 8 * 1_024 * 1_024;
 
+/** Default loopback port for the `wxnet` HTTP/1.1 CONNECT sidecar proxy. */
+export const DEFAULT_PROXY_PORT = 24_790;
+
+/** Environment variable controlling closed-network proxy mode. */
+export const CLOSED_NETWORK_ENV = 'WESTYX_CLOSED_NETWORK';
+
+/** Environment variable overriding the loopback proxy port (`1..65535`). */
+export const PROXY_PORT_ENV = 'WESTYX_PROXY_PORT';
+
+/** Environment variable specifying an explicit `http://` CONNECT proxy URL. */
+export const PROXY_URL_ENV = 'WESTYX_PROXY_URL';
+
+/** Environment variable specifying a custom Root CA PEM bundle path. */
+export const CA_CERT_ENV = 'WESTYX_CA_CERT';
+
+/** Size cap on a custom Root CA PEM bundle file (1 MiB). */
+const MAX_CA_CERT_BYTES = 1_024 * 1_024;
+
+const PEM_CERT_BEGIN = '-----BEGIN CERTIFICATE-----';
+const PEM_CERT_END = '-----END CERTIFICATE-----';
+
+const fsConstants = fs.constants as typeof fs.constants & { O_NONBLOCK?: number };
+const O_NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
+
 /**
  * Every option resolved and validated, produced once by `resolveConfig`.
  *
@@ -72,6 +99,10 @@ export interface ResolvedConfig {
   readonly requestDeadlineMs: number;
   /** Whether Node's env proxy is on, so the SDK's own agents follow it. */
   readonly useEnvProxy: boolean;
+  /** Resolved closed-network HTTP/1.1 CONNECT proxy URL, if active. */
+  readonly proxyUrl: URL | undefined;
+  /** Default root CAs augmented with `caCertFile` / `WESTYX_CA_CERT`, if set. */
+  readonly ca: readonly string[] | undefined;
   readonly logSyncErrors: boolean;
   readonly logger: NexusLogger;
   /** Whether the application supplied `logger`, as opposed to the default. */
@@ -170,6 +201,16 @@ export function resolveConfig(
     1,
   );
 
+  const proxyUrl = resolveProxyUrl(config, env);
+  if (proxyUrl !== undefined && endpointUrl.protocol !== 'https:') {
+    throw new NexusConfigError(
+      source,
+      redactedEndpoint(endpointUrl),
+      'must use https when closed-network proxy mode is active',
+    );
+  }
+  const ca = resolveCaBundle(config, env);
+
   return {
     endpoint: trimTrailingSlashes(endpoint),
     endpointUrl,
@@ -180,7 +221,9 @@ export function resolveConfig(
     connectTimeoutMs,
     requestTimeoutMs,
     requestDeadlineMs: Math.min(connectTimeoutMs + 2 * requestTimeoutMs, MAX_TIMER_DELAY_MS),
-    useEnvProxy: envProxyEnabled(env),
+    useEnvProxy: proxyUrl === undefined && envProxyEnabled(env),
+    proxyUrl,
+    ca,
     logSyncErrors: resolveLogSyncErrors(config.logSyncErrors),
     logger,
     loggerSupplied: config.logger !== undefined,
@@ -338,4 +381,279 @@ function resolveLogSyncErrors(value: unknown): boolean {
     throw new NexusConfigError('logSyncErrors', value, 'must be a boolean');
   }
   return value;
+}
+
+function unparseableUrlSummary(raw: string): string {
+  // Without a scheme, `alice:secret@host` parses `alice:` as the scheme; drop it whenever `@` appears.
+  if (raw.includes('@')) return '<credentials-redacted>';
+  const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(raw)?.[0] ?? '';
+  return `${scheme}<unparseable, ${String(raw.length)} characters>`;
+}
+
+/** Redacts userinfo, query and fragment from a proxy URL before placing it in an error. */
+function redactProxyUrlForError(raw: string): string {
+  if (raw.includes('@')) return '<credentials-redacted>';
+  try {
+    return redactedEndpoint(new URL(raw));
+  } catch {
+    return unparseableUrlSummary(raw);
+  }
+}
+
+function resolveOptionalString(option: string, raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new NexusConfigError(option, typeof raw, 'must be a string');
+  }
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function resolveOptionalEnvString(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+function resolveProxyPort(
+  fromConfig: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): number {
+  if (fromConfig !== undefined) {
+    if (
+      typeof fromConfig !== 'number' ||
+      !Number.isFinite(fromConfig) ||
+      !Number.isInteger(fromConfig) ||
+      fromConfig < 1 ||
+      fromConfig > 65_535
+    ) {
+      throw new NexusConfigError('proxyPort', fromConfig, 'must be an integer in 1..65535');
+    }
+    return fromConfig;
+  }
+  const fromEnv = resolveOptionalEnvString(env[PROXY_PORT_ENV]);
+  if (fromEnv === undefined) return DEFAULT_PROXY_PORT;
+  if (!/^\d+$/.test(fromEnv)) {
+    throw new NexusConfigError(PROXY_PORT_ENV, fromEnv, 'must be an integer in 1..65535');
+  }
+  const port = Number(fromEnv);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+    throw new NexusConfigError(PROXY_PORT_ENV, fromEnv, 'must be an integer in 1..65535');
+  }
+  return port;
+}
+
+function resolveClosedNetworkFlag(
+  fromConfig: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): { fromConfig: boolean | undefined; fromEnv: boolean | undefined } {
+  let configFlag: boolean | undefined;
+  if (fromConfig !== undefined) {
+    if (typeof fromConfig !== 'boolean') {
+      throw new NexusConfigError('closedNetwork', fromConfig, 'must be a boolean');
+    }
+    configFlag = fromConfig;
+  }
+  let envFlag: boolean | undefined;
+  const rawEnv = resolveOptionalEnvString(env[CLOSED_NETWORK_ENV]);
+  if (rawEnv !== undefined) {
+    const normalized = rawEnv.toLowerCase();
+    if (normalized === 'true' || normalized === '1') {
+      envFlag = true;
+    } else if (normalized === 'false' || normalized === '0') {
+      envFlag = false;
+    } else {
+      throw new NexusConfigError(
+        CLOSED_NETWORK_ENV,
+        rawEnv,
+        'must be a boolean ("true", "false", "1", or "0")',
+      );
+    }
+  }
+  return { fromConfig: configFlag, fromEnv: envFlag };
+}
+
+function parseProxyUrl(raw: string, source: string): URL {
+  if (raw.includes('@')) {
+    throw new NexusConfigError(
+      source,
+      '<credentials-redacted>',
+      'must not carry credentials (userinfo is not allowed)',
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new NexusConfigError(source, unparseableUrlSummary(raw), 'is not a valid URL');
+  }
+  const shown = redactedEndpoint(parsed);
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new NexusConfigError(
+      source,
+      '<credentials-redacted>',
+      'must not carry credentials (userinfo is not allowed)',
+    );
+  }
+  if (parsed.protocol !== 'http:') {
+    throw new NexusConfigError(
+      source,
+      shown,
+      'must use http:// (https:// proxy URLs are not supported)',
+    );
+  }
+  if (parsed.hostname === '' || parsed.host === '') {
+    throw new NexusConfigError(source, shown, 'must include a non-empty host');
+  }
+  if (parsed.search !== '' || raw.includes('?')) {
+    throw new NexusConfigError(source, shown, 'must not carry a query string');
+  }
+  if (parsed.hash !== '' || raw.includes('#')) {
+    throw new NexusConfigError(source, shown, 'must not carry a fragment');
+  }
+  if (parsed.pathname !== '' && parsed.pathname !== '/') {
+    throw new NexusConfigError(source, shown, 'must not carry a path');
+  }
+  return parsed;
+}
+
+/**
+ * Resolves closed-network proxy settings using strict per-field precedence:
+ * explicit config > env var; `proxyPort` is always validated even when disabled.
+ */
+function resolveProxyUrl(
+  config: NexusConfig,
+  env: Readonly<Record<string, string | undefined>>,
+): URL | undefined {
+  const effectivePort = resolveProxyPort(config.proxyPort, env);
+  const { fromConfig: configClosedNetwork, fromEnv: envClosedNetwork } = resolveClosedNetworkFlag(
+    config.closedNetwork,
+    env,
+  );
+  const configProxyUrl = resolveOptionalString('proxyUrl', config.proxyUrl);
+  const envProxyUrl = resolveOptionalEnvString(env[PROXY_URL_ENV]);
+
+  if (configProxyUrl !== undefined && configClosedNetwork === false) {
+    throw new NexusConfigError(
+      'proxyUrl',
+      redactProxyUrlForError(configProxyUrl),
+      'cannot be set when closedNetwork is false',
+    );
+  }
+  if (configClosedNetwork === false) {
+    return undefined;
+  }
+  if (configProxyUrl !== undefined) {
+    return parseProxyUrl(configProxyUrl, 'proxyUrl');
+  }
+  if (envProxyUrl !== undefined) {
+    return parseProxyUrl(envProxyUrl, PROXY_URL_ENV);
+  }
+  if (configClosedNetwork ?? envClosedNetwork ?? false) {
+    return new URL(`http://127.0.0.1:${String(effectivePort)}`);
+  }
+  return undefined;
+}
+
+function readCaFileBounded(filePath: string, source: string): string {
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | O_NONBLOCK);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new NexusConfigError(source, filePath, `could not be opened: ${detail}`);
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new NexusConfigError(source, filePath, 'must be a regular file');
+    }
+    if (stat.size > MAX_CA_CERT_BYTES) {
+      throw new NexusConfigError(
+        source,
+        filePath,
+        `must not exceed ${String(MAX_CA_CERT_BYTES)} bytes`,
+      );
+    }
+    const buffer = Buffer.alloc(MAX_CA_CERT_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const bytesRead = fs.readSync(fd, buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > MAX_CA_CERT_BYTES) {
+      throw new NexusConfigError(
+        source,
+        filePath,
+        `must not exceed ${String(MAX_CA_CERT_BYTES)} bytes`,
+      );
+    }
+    return buffer.subarray(0, length).toString('utf8');
+  } catch (err) {
+    if (err instanceof NexusConfigError) throw err;
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new NexusConfigError(source, filePath, `could not be read: ${detail}`);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function parsePemCertificates(text: string, filePath: string, source: string): string[] {
+  const certs: string[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const begin = text.indexOf(PEM_CERT_BEGIN, cursor);
+    if (begin === -1) break;
+    const end = text.indexOf(PEM_CERT_END, begin + PEM_CERT_BEGIN.length);
+    if (end === -1) {
+      throw new NexusConfigError(source, filePath, 'contains an unclosed PEM certificate block');
+    }
+    const nestedBegin = text.indexOf(PEM_CERT_BEGIN, begin + PEM_CERT_BEGIN.length);
+    if (nestedBegin !== -1 && nestedBegin < end) {
+      throw new NexusConfigError(source, filePath, 'contains a malformed PEM certificate block');
+    }
+    const pem = text.slice(begin, end + PEM_CERT_END.length);
+    try {
+      // Validates DER/X.509 structure eagerly so corrupt certs fail at startup.
+      new crypto.X509Certificate(pem);
+    } catch {
+      throw new NexusConfigError(source, filePath, 'contains an invalid PEM X.509 certificate');
+    }
+    certs.push(pem);
+    cursor = end + PEM_CERT_END.length;
+  }
+  if (certs.length === 0) {
+    throw new NexusConfigError(
+      source,
+      filePath,
+      'must contain at least one valid PEM X.509 certificate',
+    );
+  }
+  return certs;
+}
+
+function resolveCaBundle(
+  config: NexusConfig,
+  env: Readonly<Record<string, string | undefined>>,
+): readonly string[] | undefined {
+  const fromConfig = resolveOptionalString('caCertFile', config.caCertFile);
+  const fromEnv = resolveOptionalEnvString(env[CA_CERT_ENV]);
+  const filePath = fromConfig ?? fromEnv;
+  if (filePath === undefined) return undefined;
+  const source = fromConfig !== undefined ? 'caCertFile' : CA_CERT_ENV;
+
+  const text = readCaFileBounded(filePath, source);
+  const customCerts = parsePemCertificates(text, filePath, source);
+  // `getCACertificates` exists from Node 22.15+ and preserves NODE_EXTRA_CA_CERTS / --use-system-ca.
+  const getCACertificates = (
+    tls as {
+      getCACertificates?: (type?: 'default' | 'system' | 'bundled' | 'extra') => string[];
+    }
+  ).getCACertificates;
+  const baseCerts =
+    typeof getCACertificates === 'function'
+      ? getCACertificates('default')
+      : tls.rootCertificates;
+  return [...baseCerts, ...customCerts];
 }

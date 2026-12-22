@@ -88,6 +88,35 @@ export interface NexusConfig {
    * first appears; `getSyncErrors()` returns the current list either way.
    */
   logSyncErrors?: boolean;
+
+  /**
+   * Enables closed-network mode, routing Nexus API/SSE traffic through an HTTP/1.1
+   * CONNECT proxy at `http://127.0.0.1:<proxyPort>` unless `proxyUrl` (or
+   * `WESTYX_PROXY_URL`) resolves. Overrides `WESTYX_CLOSED_NETWORK`. Explicit
+   * `false` disables the proxy even if proxy env vars are set.
+   */
+  closedNetwork?: boolean;
+
+  /**
+   * Loopback proxy port used when closed-network mode is enabled without an
+   * explicit `proxyUrl`. Overrides `WESTYX_PROXY_PORT`; defaults to `24790`.
+   * Must be an integer in `1..65535` (validated even when the proxy is disabled).
+   */
+  proxyPort?: number;
+
+  /**
+   * Explicit HTTP/1.1 CONNECT proxy URL (e.g. `http://wxnet-sidecar:24790`).
+   * Overrides `WESTYX_PROXY_URL` and implicitly enables proxy mode. Must use
+   * `http://` only, with no userinfo, query, fragment, or non-root path.
+   */
+  proxyUrl?: string;
+
+  /**
+   * Path to a PEM file containing one or more custom Root CA certificates used
+   * to augment the default root trust store for Nexus HTTPS connections.
+   * Overrides `WESTYX_CA_CERT`. Usable standalone without proxy mode.
+   */
+  caCertFile?: string;
 }
 
 export interface ConfigEntry {

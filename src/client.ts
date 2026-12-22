@@ -154,7 +154,12 @@ export class NexusClient {
     this.halt.onChange((reason) => {
       this.onHaltChange(reason);
     });
-    this.agents = createAgents({ useEnvProxy: config.useEnvProxy });
+    this.agents = createAgents({
+      useEnvProxy: config.useEnvProxy,
+      proxyUrl: config.proxyUrl,
+      ca: config.ca,
+      connectTimeoutMs: config.connectTimeoutMs,
+    });
     this.fileSecrets = new FileSecretManager(this.logger);
     this.stream = new StreamManager({
       endpoint: config.endpoint,
