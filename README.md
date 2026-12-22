@@ -50,6 +50,23 @@ process.on('SIGTERM', async () => {
 `create()` performs the first sync and opens the live stream; `close()` releases the stream, the
 timers and the file-type secrets on disk.
 
+## Closed-network proxy and custom Root CA
+
+For self-hosted deployments reachable through an HTTP/1.1 `CONNECT` proxy (such as `wxnet-sidecar`)
+or signed by an internal Root CA, configure the SDK via `NexusConfig` or environment variables
+(explicit config fields take precedence per field):
+
+| Config field | Environment variable | Default | Notes |
+|---|---|---|---|
+| `closedNetwork` | `WESTYX_CLOSED_NETWORK` | `false` | Routes Nexus HTTPS/SSE traffic via `http://127.0.0.1:<proxyPort>` unless `proxyUrl` / `WESTYX_PROXY_URL` resolves. Explicit `false` disables the proxy even if env vars are set. |
+| `proxyPort` | `WESTYX_PROXY_PORT` | `24790` | Loopback proxy port (`1..65535`). Validated even when proxy mode is disabled. |
+| `proxyUrl` | `WESTYX_PROXY_URL` | unset | Explicit `http://` proxy URL (no `https://`, userinfo, query, fragment, or path). Implicitly enables proxy mode. |
+| `caCertFile` | `WESTYX_CA_CERT` | unset | Path to a PEM bundle augmenting default root CAs. Usable standalone without a proxy. |
+
+Proxy mode requires an `https://` Nexus `endpoint` and disables Node's ambient env proxy
+(`proxyEnv: {}`) on Nexus clients so `NO_PROXY` cannot bypass the tunnel. Cloud metadata/IMDS and
+Azure Entra ID token requests never inherit the Nexus proxy or custom CA.
+
 ## Building from source
 
 ```sh

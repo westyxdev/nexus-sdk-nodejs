@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Closed-network HTTP/1.1 `CONNECT` proxy and custom Root CA support:**
+  - Added `closedNetwork` (`WESTYX_CLOSED_NETWORK`), `proxyPort` (`WESTYX_PROXY_PORT`, default
+    `24790`), `proxyUrl` (`WESTYX_PROXY_URL`), and `caCertFile` (`WESTYX_CA_CERT`) to `NexusConfig`
+    with per-field precedence (explicit config over environment variables, trimmed whitespace,
+    empty-after-trim treated as unset).
+  - Added zero-dependency `ConnectProxyAgent` tunneling Nexus API, SSE stream, and WIF
+    `/v1/auth/token-exchange` HTTPS connections over HTTP/1.1 `CONNECT` with TLS 1.2+ upgrade,
+    connect timeout and abort socket cleanup, and `proxyEnv: {}` isolation so `NO_PROXY` cannot
+    bypass the configured proxy on Node 22.21+.
+  - Enforces fail-closed validation: rejects `https://` proxy URLs, URL userinfo (redacted in all
+    error messages), query/fragment/non-root path, invalid `proxyPort` even when disabled,
+    `closedNetwork: false` combined with explicit `proxyUrl`, non-`https://` Nexus endpoints in
+    proxy mode, and missing/unreadable/empty/invalid PEM CA files.
+  - Custom Root CA augments default roots (`tls.getCACertificates('default')` with fallback to
+    `tls.rootCertificates` on Node 22.0-22.14) and can be used standalone without proxy mode.
+  - Cloud metadata/IMDS (`METADATA_AGENT`) and Azure Entra ID (`defaultEntraAgent`) clients remain
+    strictly isolated from the Nexus proxy and custom CA settings.
+
 ## v0.22.1 - 2026-12-06
 
 All four packages: `@westyx-nexus/sdk-nodejs`, `@westyx-nexus/openfeature-provider-nodejs`,

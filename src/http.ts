@@ -1,5 +1,6 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
+import { ConnectProxyAgent } from './connect-agent';
 import {
   AB_ADDON_NOT_ACTIVE_CODE,
   ENVIRONMENT_DISABLED_CODE,
@@ -73,6 +74,7 @@ export interface NexusAgents {
  * is the failure mode a keep-alive pool with no expiry has.
  */
 const REQUEST_SOCKET_IDLE_MS = 30_000;
+const DEFAULT_AGENT_CONNECT_TIMEOUT_MS = 10_000;
 
 export interface AgentOptions {
   /**
@@ -80,11 +82,26 @@ export interface AgentOptions {
    * A custom agent does not inherit it, so the SDK opts in explicitly.
    */
   readonly useEnvProxy: boolean;
+  /** Resolved closed-network `http://` CONNECT proxy URL, if active. */
+  readonly proxyUrl?: URL | undefined;
+  /** Default root CAs augmented with `WESTYX_CA_CERT` / `caCertFile`, if set. */
+  readonly ca?: readonly string[] | undefined;
+  /** Connect timeout forwarded to `ConnectProxyAgent` when proxy mode is active. */
+  readonly connectTimeoutMs?: number | undefined;
 }
 
 export function createAgents(opts?: AgentOptions): NexusAgents {
-  // `proxyEnv` is honoured from Node 22.21 / 24.5; older 22.x ignores the option.
-  const proxy = opts?.useEnvProxy === true ? { proxyEnv: process.env } : {};
+  const proxyUrl = opts?.proxyUrl;
+  const ca = opts?.ca;
+  const connectTimeoutMs = opts?.connectTimeoutMs ?? DEFAULT_AGENT_CONNECT_TIMEOUT_MS;
+  // Disable env proxy explicitly when the Nexus CONNECT proxy is active so Node >= 22.21
+  // cannot double-proxy or bypass via NO_PROXY.
+  const proxy =
+    proxyUrl !== undefined
+      ? { proxyEnv: {} }
+      : opts?.useEnvProxy === true
+        ? { proxyEnv: process.env }
+        : {};
   const requestOptions = {
     keepAlive: true,
     keepAliveMsecs: 1_000,
@@ -97,15 +114,24 @@ export function createAgents(opts?: AgentOptions): NexusAgents {
   // that a keepalive comment counts as liveness.
   const streamOptions = { keepAlive: true, maxSockets: 8, ...proxy };
   // A process-wide `--tls-min-v1.0` must not lower what credentials travel over.
-  const tls = { minVersion: 'TLSv1.2' } as const;
+  const tlsOptions: https.AgentOptions = {
+    minVersion: 'TLSv1.2',
+    ...(ca !== undefined ? { ca: [...ca] } : {}),
+  };
   return {
     request: {
       http: new http.Agent(requestOptions),
-      https: new https.Agent({ ...requestOptions, ...tls }),
+      https:
+        proxyUrl !== undefined
+          ? new ConnectProxyAgent({ ...requestOptions, proxyUrl, connectTimeoutMs, ca })
+          : new https.Agent({ ...requestOptions, ...tlsOptions }),
     },
     stream: {
       http: new http.Agent(streamOptions),
-      https: new https.Agent({ ...streamOptions, ...tls }),
+      https:
+        proxyUrl !== undefined
+          ? new ConnectProxyAgent({ ...streamOptions, proxyUrl, connectTimeoutMs, ca })
+          : new https.Agent({ ...streamOptions, ...tlsOptions }),
     },
   };
 }
