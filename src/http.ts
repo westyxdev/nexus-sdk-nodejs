@@ -96,12 +96,12 @@ export function createAgents(opts?: AgentOptions): NexusAgents {
   const connectTimeoutMs = opts?.connectTimeoutMs ?? DEFAULT_AGENT_CONNECT_TIMEOUT_MS;
   // Disable env proxy explicitly when the Nexus CONNECT proxy is active so Node >= 22.21
   // cannot double-proxy or bypass via NO_PROXY.
-  const proxy =
-    proxyUrl !== undefined
-      ? { proxyEnv: {} }
-      : opts?.useEnvProxy === true
-        ? { proxyEnv: process.env }
-        : {};
+  let proxy: { proxyEnv: Record<string, string | undefined> } | Record<string, never> = {};
+  if (proxyUrl !== undefined) {
+    proxy = { proxyEnv: {} };
+  } else if (opts?.useEnvProxy === true) {
+    proxy = { proxyEnv: process.env };
+  }
   const requestOptions = {
     keepAlive: true,
     keepAliveMsecs: 1_000,
